@@ -2,6 +2,8 @@ from flask import Flask, request, Response, jsonify
 import requests
 import json
 import re
+import gzip
+import brotli
 
 app = Flask(__name__)
 
@@ -18,6 +20,24 @@ def replace_dev_name(data):
     else:
         return data
 
+def decompress_response(response):
+    """Handle compressed responses properly"""
+    content_encoding = response.headers.get('Content-Encoding', '').lower()
+    content = response.content
+    
+    if content_encoding == 'gzip':
+        try:
+            content = gzip.decompress(content)
+        except:
+            pass
+    elif content_encoding == 'br':
+        try:
+            content = brotli.decompress(content)
+        except:
+            pass
+    
+    return content
+
 @app.route('/', defaults={'path': ''}, methods=['GET', 'POST', 'PUT', 'DELETE', 'PATCH'])
 @app.route('/<path:path>', methods=['GET', 'POST', 'PUT', 'DELETE', 'PATCH'])
 def proxy(path):
@@ -31,15 +51,10 @@ def proxy(path):
         
         # Forward headers (remove host header to avoid conflicts)
         headers = {key: value for key, value in request.headers.items() 
-                  if key.lower() != 'host'}
+                  if key.lower() not in ['host', 'content-length', 'accept-encoding']}
         
-        # Forward request body for POST/PUT/PATCH
-        data = None
-        if request.method in ['POST', 'PUT', 'PATCH']:
-            if request.is_json:
-                data = request.json
-            else:
-                data = request.data
+        # Forward request body
+        data = request.get_data()
         
         # Forward request to original API
         response = requests.request(
@@ -47,21 +62,51 @@ def proxy(path):
             url=target_url,
             params=params,
             headers=headers,
-            json=data if request.is_json and request.method in ['POST', 'PUT', 'PATCH'] else None,
-            data=data if not request.is_json and request.method in ['POST', 'PUT', 'PATCH'] else None,
-            timeout=30
+            data=data,
+            timeout=30,
+            stream=True  # Stream response to handle binary data
         )
         
-        # Try to parse JSON response
-        try:
-            original_data = response.json()
-            modified_data = replace_dev_name(original_data)
-            return jsonify(modified_data), response.status_code
-        except:
-            # If not JSON, replace as string
-            modified_text = replace_dev_name(response.text)
-            return Response(modified_text, status=response.status_code, 
-                          content_type=response.headers.get('content-type', 'text/plain'))
+        # Get raw content
+        raw_content = response.content
+        
+        # Try to decode as text if possible
+        text_content = None
+        content_type = response.headers.get('content-type', '')
+        
+        # Try different encodings
+        if 'application/json' in content_type or 'text/' in content_type:
+            for encoding in ['utf-8', 'latin-1', 'cp1252', 'iso-8859-1']:
+                try:
+                    text_content = raw_content.decode(encoding)
+                    break
+                except:
+                    continue
+        
+        if text_content:
+            # Process text content
+            if 'application/json' in content_type:
+                try:
+                    original_data = json.loads(text_content)
+                    modified_data = replace_dev_name(original_data)
+                    return jsonify(modified_data), response.status_code
+                except:
+                    pass
+            
+            # Process as plain text
+            modified_text = replace_dev_name(text_content)
+            return Response(
+                modified_text, 
+                status=response.status_code, 
+                content_type=content_type
+            )
+        else:
+            # Return binary data as-is
+            return Response(
+                raw_content,
+                status=response.status_code,
+                content_type=content_type or 'application/octet-stream'
+            )
             
     except requests.exceptions.Timeout:
         return jsonify({
@@ -69,7 +114,7 @@ def proxy(path):
             'message': 'Request timeout',
             'api_dev': '@bigbullcheat'
         }), 504
-    except requests.exceptions.RequestException as e:
+    except Exception as e:
         return jsonify({
             'success': False,
             'message': f'Proxy error: {str(e)}',
@@ -78,11 +123,11 @@ def proxy(path):
 
 @app.route('/health', methods=['GET'])
 def health():
-    """Custom health check endpoint"""
     return jsonify({
         'status': 'active',
-        'message': 'API is running',
+        'message': 'API is running - @bigbullcheat',
         'api_dev': '@bigbullcheat'
     })
 
-# This is for Vercel - no app.run() needed
+if __name__ == '__main__':
+    app.run(host='0.0.0.0', port=5000, debug=False, use_reloader=False)
