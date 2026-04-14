@@ -33,12 +33,22 @@ def proxy(path):
         headers = {key: value for key, value in request.headers.items() 
                   if key.lower() != 'host'}
         
+        # Forward request body for POST/PUT/PATCH
+        data = None
+        if request.method in ['POST', 'PUT', 'PATCH']:
+            if request.is_json:
+                data = request.json
+            else:
+                data = request.data
+        
         # Forward request to original API
         response = requests.request(
             method=request.method,
             url=target_url,
             params=params,
             headers=headers,
+            json=data if request.is_json and request.method in ['POST', 'PUT', 'PATCH'] else None,
+            data=data if not request.is_json and request.method in ['POST', 'PUT', 'PATCH'] else None,
             timeout=30
         )
         
@@ -71,10 +81,8 @@ def health():
     """Custom health check endpoint"""
     return jsonify({
         'status': 'active',
-        'message': 'API is running  ',
+        'message': 'API is running',
         'api_dev': '@bigbullcheat'
     })
 
-if __name__ == '__main__':
-    # FIX: Disable debug mode and multiprocessing
-    app.run(host='0.0.0.0', port=5000, debug=False, use_reloader=False)
+# This is for Vercel - no app.run() needed
